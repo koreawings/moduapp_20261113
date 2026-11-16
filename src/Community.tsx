@@ -12,7 +12,7 @@ export default function Community(props: Props) {
   const { user, t, context, onClearContext } = props;
   const [tab, setTab] = useState<Tab>(context ? 'chat' : 'board');
   useEffect(() => { if (context) setTab('chat'); }, [context]);
-  return <section className="page-shell community-page"><div className="page-intro"><span className="eyebrow">ON THE TRAIL, TOGETHER</span><h1>{t('communityTitle')}</h1><p>{t('communityBody')}</p></div>
+  return <section className="page-shell community-page"><div className="page-intro"><h1>{t('communityTitle')}</h1><p>{t('communityBody')}</p></div>
     {user?.suspended && <div className="notice error-note"><Shield size={20} /><p>{t('suspended')}</p></div>}
     <div className="section-tabs" aria-label={t('community')} role="tablist">{([['board', PenLine], ['chat', MessagesSquare], ['blocked', Shield], ['feedback', MessageCircle]] as const).map(([key, Icon]) => <button key={key} role="tab" aria-selected={tab === key} className={tab === key ? 'selected' : ''} onClick={() => setTab(key)}><Icon size={17} />{t(key)}</button>)}</div>
     {context && <div className="context-banner"><Info size={18} /><p>{context}</p><button className="icon-button" onClick={onClearContext} aria-label={t('close')}><X size={16} /></button></div>}

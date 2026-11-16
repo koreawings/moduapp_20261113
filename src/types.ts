@@ -1,5 +1,5 @@
 export type Language = 'ko' | 'en' | 'zh-TW';
-export type Page = 'explore' | 'quiz' | 'journey' | 'community' | 'saved' | 'admin';
+export type Page = 'explore' | 'guide' | 'quiz' | 'journey' | 'community' | 'saved' | 'admin';
 export type Role = 'member' | 'content' | 'moderator' | 'admin';
 export interface CourseText { title: string; summary: string; startPoint: string }
 export interface User { id: string; username: string; displayName: string; role: Role; suspended: boolean; version: number }
