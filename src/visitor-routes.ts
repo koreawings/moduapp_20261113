@@ -35,7 +35,7 @@ export function toggleSavedGuide(current: readonly SavedGuide[], slug: string, n
 }
 
 export function routeGuideHref(slug: string, language: Language): string {
-  return `/?lang=${language}#route/${encodeURIComponent(slug)}`;
+  return `/app/?lang=${language}#route/${encodeURIComponent(slug)}`;
 }
 
 export const routeActions = {

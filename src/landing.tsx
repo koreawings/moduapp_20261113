@@ -132,7 +132,7 @@ function TrailCard({ guide, language }: { guide: RouteGuide; language: Language 
 
   return (
     <li className="trail-card">
-      <a className="trail-card-link" href={`/?lang=${language}#route/${guide.slug}`} aria-labelledby={`${actionId} ${headingId}`}>
+      <a className="trail-card-link" href={`/app/?lang=${language}#route/${guide.slug}`} aria-labelledby={`${actionId} ${headingId}`}>
         <img className="trail-photo" src={`/assets/trails/${photo.file}`} alt={photo.alt[language]} loading="lazy" width="720" height="480" />
         <div className="trail-card-content">
           <p className="trail-stats">

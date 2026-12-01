@@ -791,11 +791,17 @@ export function createApp({
   async function staticFile(req, res, pathname) {
     if (!['GET', 'HEAD'].includes(req.method)) fail(404, 'not_found', '요청한 페이지를 찾을 수 없습니다.');
     const base = resolve(distDir);
-    const candidate = resolve(base, pathname === '/landing' || pathname === '/landing/' ? 'landing/index.html' : `.${pathname}`);
+    const fallback = pathname === '/app' || pathname.startsWith('/app/') ? 'app/index.html' : 'index.html';
+    const relativePath = pathname === '/' || pathname === '/landing' || pathname === '/landing/'
+      ? 'index.html'
+      : pathname === '/app' || pathname === '/app/'
+        ? 'app/index.html'
+        : `.${pathname}`;
+    const candidate = resolve(base, relativePath);
     if (candidate !== base && !candidate.startsWith(base + sep)) fail(404, 'not_found', '요청한 페이지를 찾을 수 없습니다.');
     let target = candidate;
-    try { if (!(await stat(target)).isFile()) target = resolve(base, 'index.html'); }
-    catch { if (extname(pathname)) fail(404, 'not_found', '파일을 찾을 수 없습니다.'); target = resolve(base, 'index.html'); }
+    try { if (!(await stat(target)).isFile()) target = resolve(base, fallback); }
+    catch { if (extname(pathname)) fail(404, 'not_found', '파일을 찾을 수 없습니다.'); target = resolve(base, fallback); }
     let content; try { content = await readFile(target); } catch { fail(404, 'client_not_built', '클라이언트 빌드가 없습니다. 개발 화면 또는 npm run build를 사용하세요.'); }
     const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp', '.ico': 'image/x-icon', '.woff2': 'font/woff2' };
     res.writeHead(200, { 'Content-Type': types[extname(target)] ?? 'application/octet-stream', 'Cache-Control': extname(target) === '.html' ? 'no-store' : 'public,max-age=3600', 'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'" });
