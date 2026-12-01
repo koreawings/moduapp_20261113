@@ -1,0 +1,17 @@
+# Keep local data, secrets, tests and working notes out of CLI deployments.
+/.github/
+/.vercel/
+/data/
+/db/
+/dist/
+/docs/
+/node_modules/
+/reports/
+/scripts/
+/tests/
+/work/
+/server/*.test.mjs
+.env*
+*.sqlite*
+*.log
+*.tsbuildinfo

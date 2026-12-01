@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { addAudit } from './database.mjs';
 import { openAppDatabase } from './app-database.mjs';
 import { demoCourses } from './fixtures.mjs';
+import { avatarReference, getProfileAvatar, privateProfilePhoto, saveProfileAvatar } from './profile-avatar.mjs';
+import { TranslationError } from './translation.mjs';
 
 const scryptAsync = promisify(scrypt);
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -21,6 +23,10 @@ const WRITE_METHODS = new Set(['POST', 'PATCH', 'DELETE', 'PUT']);
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 const DEVELOPMENT_ORIGINS = ['http://127.0.0.1:5173', 'http://localhost:5173'];
 const MAX_JSON_BYTES = 32768;
+const SPACE_VISIBILITIES = ['public', 'personal', 'invite-only'];
+const BOARD_SECTION = { table: 'board_sections', invitations: 'board_section_invites', foreignKey: 'section_id', missing: '게시판을 찾을 수 없습니다.' };
+const CHAT_ROOM = { table: 'rooms', invitations: 'room_invites', foreignKey: 'room_id', missing: '대화방을 찾을 수 없습니다.' };
+const GENERAL_SECTION = { id: 'general', name: '자유 게시판', description: '여행 이야기와 질문을 나누는 공개 게시판입니다.', visibility: 'public' };
 const sourceFingerprint = data => hashToken(JSON.stringify(SOURCE_KEYS.map(key => [key, data[key] ?? null])));
 const translationFingerprint = data => hashToken(JSON.stringify([sourceFingerprint(data), TRANSLATION_LOCALES.map(locale => TRANSLATION_FIELDS.map(key => data.translations?.[locale]?.[key] ?? ''))]));
 const translationsComplete = data => TRANSLATION_LOCALES.every(locale => TRANSLATION_FIELDS.every(key => typeof data.translations?.[locale]?.[key] === 'string' && data.translations[locale][key].trim()));
@@ -105,7 +111,7 @@ export function createApp({
   allowedHosts = [], allowedOrigins = deploymentMode === 'local' ? DEVELOPMENT_ORIGINS : [],
   clientIp = req => req.socket?.remoteAddress ?? 'local',
   sessionTtlMs = 12 * 60 * 60 * 1000, secureCookies = deploymentMode === 'hosted',
-  maxConditionValidityMs = 24 * 60 * 60 * 1000, onError = null,
+  maxConditionValidityMs = 24 * 60 * 60 * 1000, onError = null, translator = null,
 } = {}) {
   // Local pilot input bound, not a claim about the freshness of real trail conditions.
   if (!Number.isSafeInteger(maxConditionValidityMs) || maxConditionValidityMs <= 0 || maxConditionValidityMs > 7 * 24 * 60 * 60 * 1000) throw new Error('Condition validity policy must be positive and at most seven days.');
@@ -128,6 +134,7 @@ export function createApp({
   const time = () => Number(now());
   const iso = () => new Date(time()).toISOString();
   const limitBuckets = new Map();
+  const translationCache = new Map();
   let closed = false;
 
   function rate(key, max, windowMs) {
@@ -162,6 +169,122 @@ export function createApp({
     if (!member) fail(403, 'membership_required', '현재 참여 중인 방만 이용할 수 있습니다.');
     return member;
   }
+  const hasSpaces = () => db.schemaVersion >= 3;
+  const hasProfiles = () => db.schemaVersion >= 4;
+
+  function requireCommunityUpgrade(enabled) {
+    if (!enabled) fail(503, 'community_upgrade_required', '커뮤니티 데이터베이스 업데이트가 필요합니다.');
+  }
+
+  function invitationExists(scope, alias) {
+    return `EXISTS (SELECT 1 FROM ${scope.invitations} invite
+      WHERE invite.${scope.foreignKey}=${alias}.id AND invite.user_id=?)`;
+  }
+
+  function visibleSpace(scope, alias) {
+    return `(${alias}.visibility='public' OR ${alias}.owner_id=? OR
+      (${alias}.visibility='invite-only' AND ${invitationExists(scope, alias)}))`;
+  }
+
+  function spaceOutput(row, viewerId = '') {
+    const visibility = row.visibility ?? 'public';
+    return { id: row.id, name: row.name, description: row.description, visibility,
+      invited: Boolean(row.invited), canInvite: visibility === 'invite-only' && row.owner_id === viewerId };
+  }
+
+  async function requireVisibleSpace(scope, id, viewerId = '') {
+    const row = hasSpaces()
+      ? await db.prepare(`SELECT s.* FROM ${scope.table} s WHERE s.id=? AND ${visibleSpace(scope, 's')}`).get(id, viewerId, viewerId)
+      : scope === CHAT_ROOM ? await requireRoom(id) : id === GENERAL_SECTION.id ? GENERAL_SECTION : null;
+    if (!row) fail(404, 'not_found', scope.missing);
+    return row;
+  }
+
+  async function translationTarget(req, body) {
+    const user = await auth(req, true);
+    const type = choice(body.targetType, ['post', 'comment', 'message'], '번역 대상');
+    const id = textValue(body.targetId, '대상', 80);
+    const targetLanguage = choice(body.targetLanguage, ['ko', 'en', 'zh-TW'], '번역 언어');
+    const target = await db.prepare(`SELECT * FROM ${REPORT_TABLES[type]} WHERE id=? AND hidden=0`).get(id);
+    if (!target) fail(404, 'not_found', '내용을 찾을 수 없습니다.');
+    if (await db.prepare('SELECT 1 FROM blocks WHERE blocker_id=? AND blocked_id=?').get(user.id, target.author_id)) fail(404, 'not_found', '내용을 찾을 수 없습니다.');
+    if (type === 'message') {
+      await requireVisibleSpace(CHAT_ROOM, target.room_id, user.id);
+      const member = await membership(user.id, target.room_id);
+      if (target.seq <= member.joined_after_seq) fail(404, 'not_found', '내용을 찾을 수 없습니다.');
+    } else {
+      const post = type === 'post' ? target : await db.prepare('SELECT * FROM posts WHERE id=? AND hidden=0').get(target.post_id);
+      if (!post || await db.prepare('SELECT 1 FROM blocks WHERE blocker_id=? AND blocked_id=?').get(user.id, post.author_id)) fail(404, 'not_found', '내용을 찾을 수 없습니다.');
+      await requireVisibleSpace(BOARD_SECTION, post.section_id ?? GENERAL_SECTION.id, user.id);
+    }
+    const text = type === 'post' ? `${target.title}\n\n${target.body}` : target.body;
+    return { userId: user.id, text, targetLanguage, key: hashToken(JSON.stringify([user.id, type, id, targetLanguage, text])) };
+  }
+
+  async function translateRequest(req, body) {
+    const initial = await db.request({ write: false }, () => translationTarget(req, body));
+    rate(`translation:${initial.userId}`, 20, 60000);
+    if (!translator) fail(503, 'translation_unavailable', '번역을 잠시 사용할 수 없습니다.');
+    let cached = translationCache.get(initial.key);
+    if (!cached || cached.until <= time()) {
+      let result;
+      try { result = await translator.translate(initial.text, initial.targetLanguage); }
+      catch (error) {
+        if (error instanceof TranslationError) fail(error.status, error.code, '번역을 완료하지 못했습니다. 잠시 후 다시 시도해 주세요.');
+        fail(503, 'translation_unavailable', '번역을 잠시 사용할 수 없습니다.');
+      }
+      if (typeof result?.text !== 'string' || !result.text.trim() || result.text.length > 40000) fail(503, 'translation_unavailable', '번역을 잠시 사용할 수 없습니다.');
+      cached = { result: { text: result.text, targetLanguage: initial.targetLanguage, sourceLanguage: result.sourceLanguage, provider: translator.provider }, until: time() + 5 * 60000 };
+      if (translationCache.size >= 500) translationCache.delete(translationCache.keys().next().value);
+      translationCache.set(initial.key, cached);
+    }
+    // A slow external call must not hold a DB transaction or bypass a revocation.
+    const current = await db.request({ write: false }, () => translationTarget(req, body));
+    if (current.key !== initial.key) fail(409, 'content_changed', '내용이 변경되었습니다. 다시 시도해 주세요.');
+    return cached.result;
+  }
+
+  async function createSpace(scope, body, user) {
+    requireCommunityUpgrade(hasSpaces());
+    rate(`space:${user.id}`, 12, 60000);
+    const name = textValue(body.name, '이름', 80, 2);
+    const description = textValue(body.description ?? '', '소개', 240, 0);
+    const visibility = choice(body.visibility, SPACE_VISIBILITIES, '공개 범위');
+    const id = randomUUID();
+    const createdAt = iso();
+    if (scope === CHAT_ROOM) {
+      await db.prepare('INSERT INTO rooms(id,name,description,visibility,owner_id) VALUES(?,?,?,?,?)')
+        .run(id, name, description, visibility, user.id);
+      await db.prepare('INSERT INTO memberships(room_id,user_id,joined_at,joined_after_seq,active) VALUES(?,?,?,0,1)').run(id, user.id, createdAt);
+    } else {
+      await db.prepare('INSERT INTO board_sections(id,name,description,visibility,owner_id,created_at) VALUES(?,?,?,?,?,?)')
+        .run(id, name, description, visibility, user.id, createdAt);
+    }
+    return spaceOutput({ id, name, description, visibility, owner_id: user.id }, user.id);
+  }
+
+  async function inviteToSpace(scope, space, user, body) {
+    requireCommunityUpgrade(hasSpaces());
+    if (space.visibility !== 'invite-only' || space.owner_id !== user.id) fail(403, 'forbidden', '대화 공간의 개설자만 초대할 수 있습니다.');
+    rate(`space-invite:${user.id}`, 30, 60000);
+    const username = textValue(body.username, '사용자명', 32, 3).toLowerCase();
+    const target = await db.prepare(`SELECT id FROM users WHERE ${usernameKey}=? AND suspended=0`).get(username);
+    if (!target) fail(404, 'not_found', '초대할 계정을 찾을 수 없습니다.');
+    if (target.id === user.id) bad('자신을 초대할 수 없습니다.');
+    await db.prepare(`INSERT INTO ${scope.invitations}(${scope.foreignKey},user_id) VALUES(?,?)
+      ON CONFLICT(${scope.foreignKey},user_id) DO NOTHING`).run(space.id, target.id);
+    return { ok: true };
+  }
+
+  async function sessionUser(row) {
+    return row ? { ...publicUser(row), avatar: hasProfiles() ? await getProfileAvatar(db, row.id) : null } : null;
+  }
+
+  function messageWithAuthor() {
+    const fields = hasProfiles() ? ', p.friend_key AS avatar_friend_key, CASE WHEN p.photo_data IS NOT NULL THEN p.avatar_version END AS avatar_photo_version' : '';
+    const profile = hasProfiles() ? ' LEFT JOIN user_profiles p ON p.user_id=m.author_id' : '';
+    return `SELECT m.*,u.display_name AS author_name${fields} FROM messages m JOIN users u ON u.id=m.author_id${profile}`;
+  }
   function sessionCookie(token, maxAge = Math.floor(sessionTtlMs / 1000)) {
     return `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secureCookies ? '; Secure' : ''}`;
   }
@@ -188,11 +311,12 @@ export function createApp({
       recommendationEligible: row.status === 'published' && openCurrent && reviewValid && translationValid };
   }
   function messageOutput(row) {
-    return { id: row.id, roomId: row.room_id, authorId: row.author_id, authorName: row.author_name ?? row.display_name, body: row.body, createdAt: row.created_at, clientMessageId: row.client_message_id };
+    return { id: row.id, roomId: row.room_id, authorId: row.author_id, authorName: row.author_name ?? row.display_name, body: row.body, createdAt: row.created_at,
+      clientMessageId: row.client_message_id, authorAvatar: avatarReference(row) };
   }
   function postOutput(row, comments = []) {
-    return { id: row.id, title: row.title, body: row.body, authorId: row.author_id, authorName: row.author_name, createdAt: row.created_at, version: row.version,
-      commentSnapshotLimit: 100, comments: comments.map(c => ({ id: c.id, authorId: c.author_id, authorName: c.author_name, body: c.body, createdAt: c.created_at })) };
+    return { id: row.id, title: row.title, body: row.body, authorId: row.author_id, authorName: row.author_name, authorAvatar: row.authorAvatar ?? null, createdAt: row.created_at, version: row.version, section: row.section_id ?? GENERAL_SECTION.id,
+      commentSnapshotLimit: 100, comments: comments.map(c => ({ id: c.id, authorId: c.author_id, authorName: c.author_name, authorAvatar: c.authorAvatar ?? null, body: c.body, createdAt: c.created_at })) };
   }
   function sourceUrl(value) {
     const raw = textValue(value ?? '', '출처 URL', 2048, 0); if (!raw) return '';
@@ -279,8 +403,26 @@ export function createApp({
   async function api(req, path, url, body, credentials, response) {
     const method = req.method;
     const segments = path.split('/').filter(Boolean);
-    if (method === 'GET' && path === '/health') return { ok: true, mode: deploymentMode, contentMode: 'unverified', storage: db.dialect, transport: 'authorized-polling', retentionConfigured: false };
-    if (method === 'GET' && path === '/session') return { user: publicUser(await auth(req)) };
+    if (method === 'GET' && path === '/health') return {
+      ok: true, mode: deploymentMode, contentMode: 'unverified', storage: db.dialect,
+      transport: 'authorized-polling', retentionConfigured: false,
+      capabilities: { communitySpaces: hasSpaces(), profileAvatars: hasProfiles() },
+    };
+    if (method === 'GET' && path === '/session') return { user: await sessionUser(await auth(req)) };
+    if (method === 'PATCH' && path === '/profile/avatar') {
+      const user = await auth(req, true);
+      requireCommunityUpgrade(hasProfiles());
+      rate(`profile-avatar:${user.id}`, 12, 60000);
+      const avatar = await saveProfileAvatar(db, user.id, body, bad);
+      return { user: { ...publicUser(user), avatar } };
+    }
+    if (method === 'GET' && path === '/profile/avatar/photo') {
+      const user = await auth(req, true);
+      requireCommunityUpgrade(hasProfiles());
+      response.avatarPhoto = await privateProfilePhoto(db, user.id, url.searchParams.get('v'));
+      if (!response.avatarPhoto) fail(404, 'not_found', '프로필 사진을 찾을 수 없습니다.');
+      return null;
+    }
     if (method === 'POST' && path === '/auth/register') {
       const { username, displayName, salt, hashed } = credentials;
       if (await db.prepare(`SELECT id FROM users WHERE ${usernameKey}=?`).get(username)) fail(409, 'username_taken', '이미 사용 중인 사용자명입니다.');
@@ -288,20 +430,23 @@ export function createApp({
       try { await db.prepare('INSERT INTO users(id,username,display_name,password_hash,password_salt,created_at) VALUES(?,?,?,?,?,?)').run(id, username, displayName, hashed, salt, iso()); }
       catch (error) { if (error.code === '23505' || /UNIQUE constraint/.test(error.message)) fail(409, 'username_taken', '이미 사용 중인 사용자명입니다.'); throw error; }
       response.cookie = sessionCookie(await newSession(req, id));
-      return { user: publicUser(await db.prepare('SELECT * FROM users WHERE id=?').get(id)) };
+      return { user: await sessionUser(await db.prepare('SELECT * FROM users WHERE id=?').get(id)) };
     }
     if (method === 'POST' && path === '/auth/login') {
       const user = await db.prepare('SELECT * FROM users WHERE id=?').get(credentials.id);
       if (!user || user.password_hash !== credentials.password_hash || user.password_salt !== credentials.password_salt) fail(401, 'invalid_credentials', '사용자명 또는 비밀번호가 올바르지 않습니다.');
       if (user.suspended) fail(403, 'account_suspended', '이 계정은 이용이 제한되었습니다.');
       response.cookie = sessionCookie(await newSession(req, user.id));
-      return { user: publicUser(user) };
+      return { user: await sessionUser(user) };
     }
     if (method === 'POST' && path === '/auth/logout') {
       const token = cookieToken(req);
       if (token) await db.prepare('DELETE FROM sessions WHERE token_hash=?').run(hashToken(token));
       response.cookie = sessionCookie('', 0);
       return { ok: true };
+    }
+    if (method === 'GET' && path === '/translation/status') {
+      return { available: Boolean(translator), provider: translator?.provider ?? 'Google Cloud Translation' };
     }
     if (method === 'GET' && path === '/courses') {
       if (url.searchParams.get('demo') === '1') return { courses: demoCourses, fixture: true };
@@ -315,11 +460,39 @@ export function createApp({
     }
     if (method === 'GET' && path === '/rooms') {
       const user = await auth(req);
-      const rows = await db.prepare('SELECT r.*,m.active AS joined FROM rooms r LEFT JOIN memberships m ON m.room_id=r.id AND m.user_id=? ORDER BY r.rowid').all(user && !user.suspended ? user.id : '');
-      return { rooms: rows.map(r => ({ id: r.id, name: r.name, description: r.description, locked: Boolean(r.locked), joined: Boolean(r.joined), version: r.version })) };
+      const viewer = user && !user.suspended ? user.id : '';
+      const rows = hasSpaces()
+        ? await db.prepare(`SELECT r.*,m.active AS joined,${invitationExists(CHAT_ROOM, 'r')} AS invited
+          FROM rooms r LEFT JOIN memberships m ON m.room_id=r.id AND m.user_id=?
+          WHERE ${visibleSpace(CHAT_ROOM, 'r')} ORDER BY r.rowid`).all(viewer, viewer, viewer, viewer)
+        : await db.prepare('SELECT r.*,m.active AS joined FROM rooms r LEFT JOIN memberships m ON m.room_id=r.id AND m.user_id=? ORDER BY r.rowid').all(viewer);
+      return { rooms: rows.map(r => ({ ...spaceOutput(r, viewer), locked: Boolean(r.locked), joined: Boolean(r.joined), version: r.version })) };
+    }
+    if (method === 'POST' && path === '/rooms') {
+      const user = await auth(req, true);
+      const space = await createSpace(CHAT_ROOM, body, user);
+      return { room: { ...space, locked: false, joined: true, version: 1 } };
+    }
+    if (method === 'GET' && segments[0] === 'rooms' && segments[2] === 'avatars' && segments.length === 4) {
+      const user = await auth(req, true);
+      requireCommunityUpgrade(hasProfiles());
+      const room = await requireVisibleSpace(CHAT_ROOM, segments[1], user.id);
+      const member = await membership(user.id, room.id);
+      const target = segments[3];
+      const visible = target === user.id || await db.prepare(`SELECT 1 FROM messages m
+        WHERE m.room_id=? AND m.seq>? AND m.hidden=0 AND m.author_id=?
+        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.blocker_id=? AND b.blocked_id=m.author_id)
+        LIMIT 1`).get(room.id, member.joined_after_seq, target, user.id);
+      if (!visible) fail(404, 'not_found', '프로필 사진을 찾을 수 없습니다.');
+      response.avatarPhoto = await privateProfilePhoto(db, target, url.searchParams.get('v'));
+      if (!response.avatarPhoto) fail(404, 'not_found', '프로필 사진을 찾을 수 없습니다.');
+      return null;
     }
     if (segments[0] === 'rooms' && segments.length === 3) {
-      const user = await auth(req, true); const room = await requireRoom(segments[1]); const operation = segments[2];
+      const user = await auth(req, true);
+      const room = await requireVisibleSpace(CHAT_ROOM, segments[1], user.id);
+      const operation = segments[2];
+      if (method === 'POST' && operation === 'invitations') return inviteToSpace(CHAT_ROOM, room, user, body);
       if (method === 'POST' && operation === 'join') {
         if (room.locked) fail(423, 'room_locked', '잠긴 방에는 새로 참여할 수 없습니다.');
         const old = await db.prepare('SELECT active FROM memberships WHERE room_id=? AND user_id=?').get(room.id, user.id);
@@ -336,13 +509,21 @@ export function createApp({
       if (operation === 'messages') {
         const member = await membership(user.id, room.id);
         if (method === 'GET') {
-          const messages = await db.prepare(`SELECT m.*,u.display_name AS author_name FROM messages m JOIN users u ON u.id=m.author_id WHERE m.room_id=? AND m.seq>? AND m.hidden=0 AND NOT EXISTS(SELECT 1 FROM blocks b WHERE b.blocker_id=? AND b.blocked_id=m.author_id) ORDER BY m.seq DESC LIMIT 200`).all(room.id, member.joined_after_seq, user.id);
-          return { messages: messages.reverse().map(messageOutput), snapshotLimit: 200, historyPolicy: 'since-current-room-join' };
+          const before = url.searchParams.get('before');
+          let cursor;
+          if (before !== null) {
+            cursor = await db.prepare('SELECT seq FROM messages WHERE id=? AND room_id=? AND seq>?').get(textValue(before, '이전 대화', 80), room.id, member.joined_after_seq);
+            if (!cursor) fail(404, 'not_found', '대화를 찾을 수 없습니다.');
+          }
+          const messages = await db.prepare(`${messageWithAuthor()} WHERE m.room_id=? AND m.seq>?${cursor ? ' AND m.seq<?' : ''} AND m.hidden=0 AND NOT EXISTS(SELECT 1 FROM blocks b WHERE b.blocker_id=? AND b.blocked_id=m.author_id) ORDER BY m.seq DESC LIMIT 201`).all(room.id, member.joined_after_seq, ...(cursor ? [cursor.seq] : []), user.id);
+          const hasMore = messages.length > 200;
+          const page = messages.slice(0, 200).reverse();
+          return { messages: page.map(messageOutput), hasMore, nextCursor: hasMore ? page[0].id : null, oldestSequence: page.length ? Number(page[0].seq) : null, snapshotLimit: 200, historyPolicy: 'since-current-room-join' };
         }
         if (method === 'POST') {
           const messageBody = textValue(body.body, '메시지', 2000); const key = textValue(body.clientMessageId, '전송 식별자', 100, 8);
           if (!/^[a-zA-Z0-9_.:-]+$/.test(key)) bad('전송 식별자 형식이 올바르지 않습니다.');
-          const existing = await db.prepare('SELECT m.*,u.display_name AS author_name FROM messages m JOIN users u ON u.id=m.author_id WHERE m.author_id=? AND m.client_message_id=?').get(user.id, key);
+          const existing = await db.prepare(`${messageWithAuthor()} WHERE m.author_id=? AND m.client_message_id=?`).get(user.id, key);
           if (existing) {
             if (existing.room_id !== room.id || existing.body !== messageBody) fail(409, 'idempotency_conflict', '같은 전송 식별자에 다른 내용을 사용할 수 없습니다.');
             if (existing.seq <= member.joined_after_seq || existing.hidden) fail(409, 'message_unavailable', '이 메시지는 현재 이력 범위에서 다시 가져올 수 없습니다.');
@@ -352,7 +533,7 @@ export function createApp({
           rate(`message:${user.id}`, 30, 10000);
           const id = randomUUID();
           await db.prepare('INSERT INTO messages(id,room_id,author_id,body,client_message_id,created_at) VALUES(?,?,?,?,?,?)').run(id, room.id, user.id, messageBody, key, iso());
-          const message = await db.prepare('SELECT m.*,u.display_name AS author_name FROM messages m JOIN users u ON u.id=m.author_id WHERE m.id=?').get(id);
+          const message = await db.prepare(`${messageWithAuthor()} WHERE m.id=?`).get(id);
           return { message: messageOutput(message) };
         }
       }
@@ -373,9 +554,51 @@ export function createApp({
       await db.prepare('DELETE FROM blocks WHERE blocker_id=? AND blocked_id=?').run(user.id, segments[1]);
       return { ok: true };
     }
+    if (method === 'GET' && segments[0] === 'sections' && segments[2] === 'avatars' && segments.length === 4) {
+      const user = await auth(req);
+      const viewer = user && !user.suspended ? user.id : '';
+      requireCommunityUpgrade(hasProfiles());
+      const section = await requireVisibleSpace(BOARD_SECTION, segments[1], viewer);
+      const target = segments[3];
+      const blocked = await db.prepare('SELECT 1 FROM blocks WHERE blocker_id=? AND blocked_id=?').get(viewer, target);
+      const visible = !blocked && (target === viewer || await db.prepare(`SELECT 1 FROM posts p
+        WHERE p.section_id=? AND p.hidden=0
+          AND NOT EXISTS(SELECT 1 FROM blocks b WHERE b.blocker_id=? AND b.blocked_id=p.author_id)
+          AND (p.author_id=? OR EXISTS(SELECT 1 FROM comments c WHERE c.post_id=p.id AND c.author_id=? AND c.hidden=0)) LIMIT 1`).get(section.id, viewer, target, target));
+      if (!visible) fail(404, 'not_found', '프로필 사진을 찾을 수 없습니다.');
+      response.avatarPhoto = await privateProfilePhoto(db, target, url.searchParams.get('v'));
+      if (!response.avatarPhoto) fail(404, 'not_found', '프로필 사진을 찾을 수 없습니다.');
+      return null;
+    }
+    if (path === '/board-sections' && method === 'GET') {
+      const user = await auth(req);
+      const viewer = user && !user.suspended ? user.id : '';
+      const rows = hasSpaces() ? await db.prepare(`
+        SELECT s.*,${invitationExists(BOARD_SECTION, 's')} AS invited FROM board_sections s
+        WHERE ${visibleSpace(BOARD_SECTION, 's')}
+        ORDER BY CASE WHEN s.id='general' THEN 0 ELSE 1 END, s.created_at DESC, s.id`).all(viewer, viewer, viewer)
+        : [GENERAL_SECTION];
+      return { sections: rows.map(row => spaceOutput(row, viewer)) };
+    }
+    if (path === '/board-sections' && method === 'POST') {
+      return { section: await createSpace(BOARD_SECTION, body, await auth(req, true)) };
+    }
+    if (segments[0] === 'board-sections' && segments.length === 3 && segments[2] === 'invitations' && method === 'POST') {
+      const user = await auth(req, true);
+      return inviteToSpace(BOARD_SECTION, await requireVisibleSpace(BOARD_SECTION, segments[1], user.id), user, body);
+    }
     if (path === '/posts' && method === 'GET') {
       const user = await auth(req);
-      const rows = await db.prepare(`SELECT p.*,u.display_name AS author_name FROM posts p JOIN users u ON u.id=p.author_id WHERE p.hidden=0 AND NOT EXISTS(SELECT 1 FROM blocks b WHERE b.blocker_id=? AND b.blocked_id=p.author_id) ORDER BY p.created_at DESC,p.id DESC LIMIT 50`).all(user?.id ?? '');
+      const viewer = user && !user.suspended ? user.id : '';
+      const sectionId = url.searchParams.get('section');
+      if (sectionId !== null) await requireVisibleSpace(BOARD_SECTION, sectionId, viewer);
+      const scopeJoin = hasSpaces() ? ' JOIN board_sections s ON s.id=p.section_id' : '';
+      const scopeFilter = hasSpaces() ? ` AND ${visibleSpace(BOARD_SECTION, 's')}${sectionId !== null ? ' AND s.id=?' : ''}` : '';
+      const scopeParams = hasSpaces() ? [viewer, viewer, ...(sectionId !== null ? [sectionId] : [])] : [];
+      const rows = await db.prepare(`SELECT p.*,u.display_name AS author_name FROM posts p
+        JOIN users u ON u.id=p.author_id${scopeJoin}
+        WHERE p.hidden=0 AND NOT EXISTS(SELECT 1 FROM blocks b WHERE b.blocker_id=? AND b.blocked_id=p.author_id)${scopeFilter}
+        ORDER BY p.created_at DESC,p.id DESC LIMIT 50`).all(viewer, ...scopeParams);
       if (rows.length === 0) return { posts: [] };
       const comments = await db.prepare(`
         WITH ranked_comments AS (
@@ -390,34 +613,56 @@ export function createApp({
         FROM ranked_comments c JOIN users u ON u.id=c.author_id
         WHERE c.position<=100
         ORDER BY c.post_id,c.position DESC
-      `).all(...rows.map(row => row.id), user?.id ?? '');
+      `).all(...rows.map(row => row.id), viewer);
+      if (hasProfiles()) {
+        const avatars = new Map();
+        const ids = [...new Set([...rows, ...comments].map(row => row.author_id))];
+        const profiles = await db.prepare(`SELECT user_id, friend_key AS avatar_friend_key,
+          CASE WHEN photo_data IS NOT NULL THEN avatar_version END AS avatar_photo_version
+          FROM user_profiles WHERE user_id IN (${ids.map(() => '?').join(',')})`).all(...ids);
+        for (const profile of profiles) avatars.set(profile.user_id, avatarReference(profile));
+        for (const row of [...rows, ...comments]) row.authorAvatar = avatars.get(row.author_id);
+      }
       const commentsByPost = Map.groupBy(comments, comment => comment.post_id);
       return { posts: rows.map(row => postOutput(row, commentsByPost.get(row.id))) };
     }
     if (path === '/posts' && method === 'POST') {
       const user = await auth(req, true); rate(`post:${user.id}`, 10, 60000);
       const title = textValue(body.title, '제목', 120); const content = textValue(body.body, '본문', 8000); const id = randomUUID();
-      await db.prepare('INSERT INTO posts(id,author_id,title,body,created_at) VALUES(?,?,?,?,?)').run(id, user.id, title, content, iso());
+      const sectionId = textValue(body.section ?? GENERAL_SECTION.id, '게시판', 80);
+      await requireVisibleSpace(BOARD_SECTION, sectionId, user.id);
+      if (hasSpaces()) {
+        await db.prepare('INSERT INTO posts(id,author_id,title,body,created_at,section_id) VALUES(?,?,?,?,?,?)').run(id, user.id, title, content, iso(), sectionId);
+      } else {
+        await db.prepare('INSERT INTO posts(id,author_id,title,body,created_at) VALUES(?,?,?,?,?)').run(id, user.id, title, content, iso());
+      }
       const post = await db.prepare('SELECT p.*,u.display_name AS author_name FROM posts p JOIN users u ON u.id=p.author_id WHERE p.id=?').get(id);
+      if (hasProfiles()) post.authorAvatar = await getProfileAvatar(db, user.id);
       return { post: postOutput(post) };
     }
     if (segments[0] === 'posts' && segments.length === 3 && segments[2] === 'comments' && method === 'POST') {
       const user = await auth(req, true); rate(`comment:${user.id}`, 30, 60000);
       const post = await db.prepare('SELECT * FROM posts WHERE id=? AND hidden=0').get(segments[1]); if (!post) fail(404, 'not_found', '게시글을 찾을 수 없습니다.');
+      await requireVisibleSpace(BOARD_SECTION, post.section_id ?? GENERAL_SECTION.id, user.id);
       if (await db.prepare('SELECT 1 FROM blocks WHERE blocker_id=? AND blocked_id=?').get(user.id, post.author_id)) fail(403, 'blocked_author', '차단한 작성자의 게시글입니다.');
       const content = textValue(body.body, '댓글', 2000); const id = randomUUID(); const at = iso();
       await db.prepare('INSERT INTO comments(id,post_id,author_id,body,created_at) VALUES(?,?,?,?,?)').run(id, post.id, user.id, content, at);
-      return { comment: { id, authorId: user.id, authorName: user.display_name, body: content, createdAt: at } };
+      return { comment: { id, authorId: user.id, authorName: user.display_name, authorAvatar: hasProfiles() ? await getProfileAvatar(db, user.id) : null, body: content, createdAt: at } };
     }
     if (path === '/reports' && method === 'POST') {
       const user = await auth(req, true); rate(`report:${user.id}`, 15, 60000);
       const type = choice(body.targetType, ['message', 'post', 'comment'], '신고 대상 종류'); const targetId = textValue(body.targetId, '대상', 80); const reason = textValue(body.reason, '신고 사유', 1000);
       if (type === 'message') {
         const target = await db.prepare('SELECT * FROM messages WHERE id=? AND hidden=0').get(targetId); if (!target) fail(404, 'not_found', '신고 대상을 찾을 수 없습니다.');
+        await requireVisibleSpace(CHAT_ROOM, target.room_id, user.id);
         const member = await membership(user.id, target.room_id); if (target.seq <= member.joined_after_seq) fail(404, 'not_found', '접근 가능한 신고 대상을 찾을 수 없습니다.');
-      } else if (type === 'comment') {
-        if (!(await db.prepare('SELECT c.id FROM comments c JOIN posts p ON p.id=c.post_id WHERE c.id=? AND c.hidden=0 AND p.hidden=0').get(targetId))) fail(404, 'not_found', '신고 대상을 찾을 수 없습니다.');
-      } else if (!(await db.prepare('SELECT id FROM posts WHERE id=? AND hidden=0').get(targetId))) fail(404, 'not_found', '신고 대상을 찾을 수 없습니다.');
+      } else {
+        const post = type === 'comment'
+          ? await db.prepare('SELECT p.* FROM comments c JOIN posts p ON p.id=c.post_id WHERE c.id=? AND c.hidden=0 AND p.hidden=0').get(targetId)
+          : await db.prepare('SELECT * FROM posts WHERE id=? AND hidden=0').get(targetId);
+        if (!post) fail(404, 'not_found', '신고 대상을 찾을 수 없습니다.');
+        await requireVisibleSpace(BOARD_SECTION, post.section_id ?? GENERAL_SECTION.id, user.id);
+      }
       const old = await db.prepare("SELECT id FROM reports WHERE reporter_id=? AND target_type=? AND target_id=? AND status='open'").get(user.id, type, targetId);
       if (old) return { report: { id: old.id, status: 'open' } };
       const id = randomUUID(); const at = iso();
@@ -508,7 +753,7 @@ export function createApp({
       }
       if (segments[1] === 'rooms' && segments.length === 4 && segments[3] === 'lock' && method === 'POST') {
         const user = await requireCapability(req, 'moderation'); const locked = boolValue(body.locked, '방 잠금'); const reason = textValue(body.reason, '조치 사유', 1000);
-        const room = await requireRoom(segments[2]); checkVersion(room, body.version);
+        const room = await requireVisibleSpace(CHAT_ROOM, segments[2], user.id); checkVersion(room, body.version);
         await db.prepare('UPDATE rooms SET locked=?,version=version+1 WHERE id=?').run(locked ? 1 : 0, room.id);
         await audit(user, locked ? 'room.lock' : 'room.unlock', room.id, reason, { previousLocked: Boolean(room.locked), locked });
         return { ok: true };
@@ -545,13 +790,14 @@ export function createApp({
   }
   async function staticFile(req, res, pathname) {
     if (!['GET', 'HEAD'].includes(req.method)) fail(404, 'not_found', '요청한 페이지를 찾을 수 없습니다.');
-    const base = resolve(distDir); const candidate = resolve(base, `.${pathname}`);
+    const base = resolve(distDir);
+    const candidate = resolve(base, pathname === '/landing' || pathname === '/landing/' ? 'landing/index.html' : `.${pathname}`);
     if (candidate !== base && !candidate.startsWith(base + sep)) fail(404, 'not_found', '요청한 페이지를 찾을 수 없습니다.');
     let target = candidate;
     try { if (!(await stat(target)).isFile()) target = resolve(base, 'index.html'); }
     catch { if (extname(pathname)) fail(404, 'not_found', '파일을 찾을 수 없습니다.'); target = resolve(base, 'index.html'); }
     let content; try { content = await readFile(target); } catch { fail(404, 'client_not_built', '클라이언트 빌드가 없습니다. 개발 화면 또는 npm run build를 사용하세요.'); }
-    const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2' };
+    const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp', '.ico': 'image/x-icon', '.woff2': 'font/woff2' };
     res.writeHead(200, { 'Content-Type': types[extname(target)] ?? 'application/octet-stream', 'Cache-Control': extname(target) === '.html' ? 'no-store' : 'public,max-age=3600', 'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'" });
     res.end(req.method === 'HEAD' ? undefined : content);
   }
@@ -567,12 +813,25 @@ export function createApp({
         const write = WRITE_METHODS.has(req.method);
         const body = write ? await readJson(req) : {};
         const path = pathname.slice(4).replace(/\/$/, '') || '/';
+        if (path === '/translations' && req.method === 'POST') {
+          sendJson(res, 200, await translateRequest(req, body));
+          return;
+        }
         const credentials = await prepareCredentials(req, path, body);
         const response = {};
         // Keep authorization, application updates and their audit records in the same database request.
         const payload = await db.request({ write }, () => api(req, path, url, body, credentials, response));
         if (response.cookie) res.setHeader('Set-Cookie', response.cookie);
-        sendJson(res, 200, payload);
+        if (response.avatarPhoto) {
+          res.writeHead(200, {
+            'Content-Type': 'image/jpeg',
+            'Content-Length': response.avatarPhoto.length,
+            'Cache-Control': 'private, no-store',
+            'Cross-Origin-Resource-Policy': 'same-origin',
+            'Content-Security-Policy': "default-src 'none'; sandbox",
+          });
+          res.end(response.avatarPhoto);
+        } else sendJson(res, 200, payload);
       } else await staticFile(req, res, pathname);
     } catch (error) {
       if (!(error instanceof ApiError)) onError?.(error);

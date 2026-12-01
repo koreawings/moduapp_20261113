@@ -10,6 +10,7 @@ const DEPLOYMENT = 'kj-trail-deployment.vercel.app';
 const PRODUCTION = 'kj-trail.vercel.app';
 const CUSTOM = 'trail.example.test';
 const BRANCH = 'kj-trail-git-feature.vercel.app';
+const PREVIEW_DATABASE_URL = 'postgresql://test:preview-never-used@preview-db.example.invalid/trail';
 const ENV = {
   VERCEL: '1', VERCEL_ENV: 'production', VERCEL_URL: DEPLOYMENT,
   VERCEL_PROJECT_PRODUCTION_URL: PRODUCTION, VERCEL_BRANCH_URL: BRANCH,
@@ -114,7 +115,7 @@ function ok(response, status = 200) {
 }
 
 test('Vercel warm requests share one app and HTTPS registration issues a secure session', async t => {
-  const h = await harness(t);
+  const h = await harness(t, { env: { PREVIEW_DATABASE_URL } });
   const responses = await Promise.all(Array.from({ length: 5 }, () => h.send()));
   for (const response of responses) assert.equal(ok(response).mode, 'hosted');
   assert.equal(h.databaseOptions.length, 1);
@@ -167,8 +168,8 @@ test('Vercel HTTPS allows exact deployment hosts and rejects Host, forwarded-hos
   assert.deepEqual(h.errors, []);
 });
 
-test('Vercel preview trusts only that deployment and branch, excluding production and custom origins', async t => {
-  const h = await harness(t, { env: { VERCEL_ENV: 'preview' } });
+test('Vercel preview uses its own database and trusts only that deployment and branch', async t => {
+  const h = await harness(t, { env: { VERCEL_ENV: 'preview', PREVIEW_DATABASE_URL } });
   for (const host of [DEPLOYMENT, BRANCH]) {
     ok(await h.send('/api/health', { host }));
     ok(await h.send('/api/auth/logout', { host, method: 'POST' }));
@@ -177,7 +178,22 @@ test('Vercel preview trusts only that deployment and branch, excluding productio
     ok(await h.send('/api/health', { host }), 403);
   }
   ok(await h.send('/api/auth/logout', { host: BRANCH, method: 'POST', headers: { Origin: `https://${DEPLOYMENT}` } }), 403);
+  assert.equal(h.databaseOptions.length, 1);
+  assert.equal(h.databaseOptions[0].databaseUrl, PREVIEW_DATABASE_URL);
   assert.deepEqual(h.errors, []);
+});
+
+test('Vercel preview refuses missing or matching preview database settings before opening a connection', async t => {
+  for (const previewUrl of [undefined, '  ', ` ${ENV.DATABASE_URL} `]) {
+    const h = await harness(t, { env: { VERCEL_ENV: 'preview', PREVIEW_DATABASE_URL: previewUrl }, forbidDatabase: true });
+    const response = await h.send('/api/health', { host: DEPLOYMENT });
+    assert.equal(ok(response, 503).code, 'service_unavailable');
+    assert.equal(response.headers['cache-control'], 'no-store');
+    assert.equal(h.databaseOptions.length, 0);
+    assert.equal(h.applicationOptions.length, 0);
+    assert.equal(response.text.includes('never-used'), false);
+    assert.deepEqual(h.errors, []);
+  }
 });
 
 test('Vercel reads raw JSON without touching its lazy body getter and bounds chunked request bytes', async t => {
@@ -206,7 +222,7 @@ test('Vercel reads raw JSON without touching its lazy body getter and bounds chu
 });
 
 test('Vercel requires DATABASE_URL and never silently constructs a SQLite application', async t => {
-  const h = await harness(t, { env: { DATABASE_URL: '' }, forbidDatabase: true });
+  const h = await harness(t, { env: { DATABASE_URL: '', PREVIEW_DATABASE_URL }, forbidDatabase: true });
   const response = await h.send();
   ok(response, 503);
   assert.equal(response.headers['cache-control'], 'no-store');

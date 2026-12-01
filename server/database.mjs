@@ -2,6 +2,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { COMMUNITY_SPACES_SQLITE } from './migrations/003-community-spaces.mjs';
+import { USER_PROFILES_SQLITE } from './migrations/004-user-profiles.mjs';
 
 function enableWal(db) {
   // journal_mode changes can return SQLITE_BUSY without invoking busy_timeout.
@@ -35,7 +37,7 @@ export function openDatabase(dbPath) {
   transaction(db, () => {
     // Recheck only after acquiring the writer lock; server and CLI may open together.
     let version = db.prepare('SELECT max(version) AS version FROM schema_migrations').get().version ?? 0;
-    if (version > 2) throw new Error('Database schema is newer than this server.');
+    if (version > 4) throw new Error('Database schema is newer than this server.');
     if (version === 0) {
     db.exec(`
       CREATE TABLE users (
@@ -80,6 +82,16 @@ export function openDatabase(dbPath) {
         CREATE INDEX reports_target ON reports(target_type,target_id);
       `);
       db.prepare('INSERT INTO schema_migrations(version,applied_at) VALUES(2,?)').run(new Date().toISOString());
+      version = 2;
+    }
+    if (version === 2) {
+      db.exec(COMMUNITY_SPACES_SQLITE);
+      db.prepare('INSERT INTO schema_migrations(version,applied_at) VALUES(3,?)').run(new Date().toISOString());
+      version = 3;
+    }
+    if (version === 3) {
+      db.exec(USER_PROFILES_SQLITE);
+      db.prepare('INSERT INTO schema_migrations(version,applied_at) VALUES(4,?)').run(new Date().toISOString());
     }
   }); } catch (error) { try { db.close(); } catch { /* Preserve the initialization error. */ } throw error; }
   return db;

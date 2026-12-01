@@ -1,7 +1,9 @@
 import { useState } from 'react';
-import { ArrowLeft, ArrowRight, ExternalLink, Link2, MapPin } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Bookmark, ExternalLink, Link2, MapPin } from 'lucide-react';
+import { WelcomePackageArtwork } from './Brand';
 import { routeGuides, type RouteGuide } from './route-guides';
 import type { Language } from './types';
+import { routeActions, routeGuideHref, type SavedGuide } from './visitor-routes';
 import './visitor-guide.css';
 
 export const visitorTitle: Record<Language, string> = {
@@ -83,6 +85,37 @@ export function guidePath(slug: string) {
   return `#route/${slug}`;
 }
 
+type GuideActions = {
+  saved: readonly SavedGuide[];
+  onSave: (slug: string) => void;
+  onPlan: (slug: string) => void;
+};
+
+export function VisitorRouteList({ lang, guides = routeGuides, saved, onSave, onPlan }: GuideActions & { lang: Language; guides?: readonly RouteGuide[] }) {
+  const labels = copy[lang];
+  const actions = routeActions[lang];
+  return <ul className="visitor-course-list">{guides.map(guide => {
+    const isSaved = saved.some(item => item.slug === guide.slug);
+    return <li key={guide.slug}>
+      <a className="visitor-course-card" href={guidePath(guide.slug)}>
+        <span className="visitor-course-status">{actions.pending}</span>
+        <h2>{guide.title[lang]}</h2>
+        <p>{labels[guide.scope]} · {distanceAndTime(guide, lang)}</p>
+        <span className="visitor-card-action">{labels.details}<ArrowRight size={18} aria-hidden="true" /></span>
+      </a>
+      <div className="detail-actions">
+        <button className="button button-outline" aria-pressed={isSaved} aria-label={`${isSaved ? actions.remove : actions.save} · ${guide.title[lang]}`} onClick={() => onSave(guide.slug)}><Bookmark size={17} fill={isSaved ? 'currentColor' : 'none'} />{isSaved ? actions.saved : actions.save}</button>
+        <button className="button button-primary" onClick={() => onPlan(guide.slug)}>{actions.plan}<ArrowRight size={17} aria-hidden="true" /></button>
+      </div>
+    </li>;
+  })}</ul>;
+}
+
+export function VisitorComparison({ lang, ...actions }: GuideActions & { lang: Language }) {
+  const labels = routeActions[lang];
+  return <section className="page-shell"><div className="page-intro"><h1>{labels.compareTitle}</h1><p>{labels.compareBody}</p></div><VisitorRouteList lang={lang} {...actions} /></section>;
+}
+
 function distanceAndTime(guide: RouteGuide, lang: Language) {
   const distance = new Intl.NumberFormat(lang, {
     style: 'unit', unit: 'kilometer', unitDisplay: 'short', maximumFractionDigits: 2,
@@ -93,35 +126,29 @@ function distanceAndTime(guide: RouteGuide, lang: Language) {
   return `${distance} · ${minutes}`;
 }
 
-export function VisitorCatalog({ lang }: { lang: Language }) {
+export function VisitorCatalog({ lang, ...actions }: GuideActions & { lang: Language }) {
   const labels = copy[lang];
   return (
     <section className="visitor-catalog page-width">
-      <header className="visitor-intro">
-        <h1>{visitorTitle[lang]}</h1>
-        <p>{labels.intro}</p>
+      <header className="visitor-intro visitor-catalog-intro">
+        <div>
+          <h1>{visitorTitle[lang]}</h1>
+          <p>{labels.intro}</p>
+        </div>
+        <WelcomePackageArtwork className="visitor-package-art" />
       </header>
-      <ul className="visitor-course-list">
-        {routeGuides.map(guide => (
-          <li key={guide.slug}>
-            <a className="visitor-course-card" href={guidePath(guide.slug)}>
-              <span className="visitor-course-status">{labels.status}</span>
-              <h2>{guide.title[lang]}</h2>
-              <p>{labels[guide.scope]} · {distanceAndTime(guide, lang)}</p>
-              <span className="visitor-card-action">{labels.details}<ArrowRight size={18} aria-hidden="true" /></span>
-            </a>
-          </li>
-        ))}
-      </ul>
+      <VisitorRouteList lang={lang} {...actions} />
     </section>
   );
 }
 
-export function VisitorDetail({ slug, lang }: { slug: string; lang: Language }) {
+export function VisitorDetail({ slug, lang, saved, onSave, onPlan }: GuideActions & { slug: string; lang: Language }) {
   const labels = copy[lang];
+  const actions = routeActions[lang];
+  const isSaved = saved.some(item => item.slug === slug);
   const guide = routeGuides.find(item => item.slug === slug);
   const [shareState, setShareState] = useState<'idle' | 'copied' | 'manual'>('idle');
-  const shareUrl = `${window.location.origin}${window.location.pathname}${guidePath(slug)}`;
+  const shareUrl = `${window.location.origin}${routeGuideHref(slug, lang)}`;
 
   async function copyLink() {
     try {
@@ -143,12 +170,16 @@ export function VisitorDetail({ slug, lang }: { slug: string; lang: Language }) 
       <a className="visitor-back" href="#explore"><ArrowLeft size={18} aria-hidden="true" />{labels.back}</a>
       {!guide ? <h1>{labels.missing}</h1> : <>
         <header className="visitor-intro">
-          <span className="visitor-course-status">{labels.status}</span>
+          <span className="visitor-course-status">{actions.pending}</span>
           <h1>{guide.title[lang]}</h1>
           <dl className="visitor-timing">
             <div><dt>{labels[guide.scope]} · {labels.estimate}</dt><dd>{distanceAndTime(guide, lang)}</dd></div>
             <div><dt>{labels.overall}</dt><dd>{labels.pending}</dd></div>
           </dl>
+          <div className="detail-actions">
+            <button className="button button-outline" aria-pressed={isSaved} aria-label={isSaved ? actions.remove : actions.save} onClick={() => onSave(slug)}><Bookmark size={17} fill={isSaved ? 'currentColor' : 'none'} />{isSaved ? actions.saved : actions.save}</button>
+            <button className="button button-primary" onClick={() => onPlan(slug)}>{actions.plan}<ArrowRight size={17} aria-hidden="true" /></button>
+          </div>
         </header>
         <div className="visitor-sections">
           <section>

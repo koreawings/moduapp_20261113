@@ -9,6 +9,7 @@ interface RouteSource {
 
 export interface RouteGuide {
   readonly slug: string;
+  readonly fieldCheckStatus: 'pending';
   readonly title: Localized;
   readonly distanceMeters: number;
   readonly officialMinutes: number;
@@ -55,10 +56,12 @@ const plazaReturn: Localized = {
   'zh-TW': '從廣場到公車站的步行路段、往溫泉場站的乘車位置與班次時間，待現場確認後公布。',
 };
 
-// Official reference material only. These records are separate from the approved Course API.
+// Shared reference routes for details, saved interests, and personal plans.
+// Saving or planning a route does not turn it into an approved departure recommendation.
 export const routeGuides: readonly RouteGuide[] = [
   {
     slug: 'beomeosa-north-gate',
+    fieldCheckStatus: 'pending',
     title: { ko: '범어사–북문 왕복', en: 'Beomeosa Temple–North Gate out and back', 'zh-TW': '梵魚寺至北門往返' },
     distanceMeters: 1450,
     officialMinutes: 40,
@@ -81,6 +84,7 @@ export const routeGuides: readonly RouteGuide[] = [
   },
   {
     slug: 'sanseong-godangbong',
+    fieldCheckStatus: 'pending',
     title: { ko: '산성마을–동문–북문–고당봉', en: 'Fortress Village–East Gate–North Gate–Godangbong', 'zh-TW': '山城村・東門・北門・Godangbong 峰' },
     distanceMeters: 10000,
     officialMinutes: 180,
@@ -99,6 +103,7 @@ export const routeGuides: readonly RouteGuide[] = [
   },
   {
     slug: 'sanseong-village',
+    fieldCheckStatus: 'pending',
     title: { ko: '금정산성마을길', en: 'Geumjeongsanseong Fortress Village Trail', 'zh-TW': '金井山城村步道' },
     distanceMeters: 3500,
     officialMinutes: 60,

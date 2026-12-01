@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { attachDatabasePool } from '@vercel/functions';
 import { createApp } from './app.mjs';
 import { createPostgresDatabase } from './postgres-database.mjs';
+import { createGoogleTranslator } from './translation.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 
@@ -28,21 +29,26 @@ function deploymentOrigin(value, name) {
 }
 
 export function getVercelConfig(env, rootDir = ROOT) {
-  if (typeof env.DATABASE_URL !== 'string' || !env.DATABASE_URL.trim()) {
-    throw new Error('DATABASE_URL is required for the hosted application.');
-  }
   if (!['preview', 'production'].includes(env.VERCEL_ENV)) {
     throw new Error('A Vercel preview or production environment is required.');
   }
+  const isPreview = env.VERCEL_ENV === 'preview';
+  const databaseVariable = isPreview ? 'PREVIEW_DATABASE_URL' : 'DATABASE_URL';
+  const value = env[databaseVariable];
+  const databaseUrl = typeof value === 'string' ? value.trim() : '';
+  if (!databaseUrl) throw new Error(`${databaseVariable} is required for this Vercel environment.`);
+  if (isPreview && typeof env.DATABASE_URL === 'string' && databaseUrl === env.DATABASE_URL.trim()) {
+    throw new Error('PREVIEW_DATABASE_URL must not match DATABASE_URL.');
+  }
   const origins = new Set([deploymentOrigin(env.VERCEL_URL, 'VERCEL_URL')]);
-  if (env.VERCEL_ENV === 'production') {
+  if (isPreview) {
+    if (env.VERCEL_BRANCH_URL) origins.add(deploymentOrigin(env.VERCEL_BRANCH_URL, 'VERCEL_BRANCH_URL'));
+  } else {
     if (env.VERCEL_PROJECT_PRODUCTION_URL) origins.add(deploymentOrigin(env.VERCEL_PROJECT_PRODUCTION_URL, 'VERCEL_PROJECT_PRODUCTION_URL'));
     if (env.APP_ORIGIN) origins.add(httpsOrigin(env.APP_ORIGIN, 'APP_ORIGIN'));
-  } else if (env.VERCEL_BRANCH_URL) {
-    origins.add(deploymentOrigin(env.VERCEL_BRANCH_URL, 'VERCEL_BRANCH_URL'));
   }
   return {
-    databaseUrl: env.DATABASE_URL.trim(),
+    databaseUrl,
     sslCaPath: resolve(rootDir, env.DATABASE_SSL_CA?.trim() || 'certs/supabase-ca.crt'),
     allowedOrigins: [...origins],
     allowedHosts: [...origins].map(origin => new URL(origin).host),
@@ -69,6 +75,8 @@ export function createVercelHandler({ env = process.env, rootDir = ROOT,
           maxConnections: 3, onPool: attachPool });
         await database.ready();
         return await createApplication({ database, allowedHosts: config.allowedHosts, allowedOrigins: config.allowedOrigins,
+          translator: createGoogleTranslator({ apiKey: env.GOOGLE_TRANSLATE_API_KEY,
+            dailyCharacters: Number(env.TRANSLATION_DAILY_CHARACTERS ?? 100000) }),
           secureCookies: true, deploymentMode: 'hosted', clientIp: vercelClientIp,
           onError: () => console.error('[server] Hosted request failed.') });
       } catch (error) {

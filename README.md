@@ -44,6 +44,8 @@ npm run dev
 
 개발 화면은 `http://127.0.0.1:5173`, API는 `http://127.0.0.1:8787`입니다. 일반 실행(`npm start`)과 개발 실행을 동시에 켜면 같은 API 포트가 충돌하므로 하나만 실행합니다.
 
+외국인 관광객용 [랜딩 미리보기](http://127.0.0.1:8787/landing/?lang=en)는 앱과 같은 서버에서 별도 화면으로 열립니다. 언어를 고른 뒤 코스 카드를 열면 그 언어의 코스 상세로 이동합니다. 대표 사진은 3R 발표자료 `자연에서_김성훈.pptx` 2장 원본을 사용했고, 코스 사진 출처는 랜딩 하단에서 확인할 수 있습니다. 웹 글꼴은 공식 Hahmlet·Noto Sans의 랜딩 사용 글자만 담은 파일이며, 라이선스는 `public/assets/fonts`에 있습니다.
+
 ## Supabase 환경변수
 
 프로젝트 루트의 `.env.local`에 다음 항목을 설정합니다. 서버와 관리자 CLI는 `.env.local`, `.env`를 읽으며 이미 설정된 시스템 환경변수가 우선합니다. 설정을 수정하면 서버를 다시 시작하세요.
@@ -99,6 +101,8 @@ npm run grant-admin -- your-username
 2. Environment Variables에 `DATABASE_URL`과 `DATABASE_SSL_CA=certs/supabase-ca.crt`를 등록합니다. `DATABASE_URL`에는 Supabase **Transaction pooler(6543)**와 `kj_trail_backend.PROJECT_REF` 전용 계정을 사용합니다. 실제 비밀번호가 포함된 값은 Git에 넣지 않습니다.
 3. Deploy 또는 Redeploy를 실행합니다. `vercel.json`이 Vite 빌드, `dist`, API 연결, CA 파일 포함을 설정합니다. Node.js는 24.x로 고정되어 있습니다.
 4. 배포 주소의 `/api/health`에서 `mode: "hosted"`, `storage: "postgresql"`, `ok: true`를 확인하고 회원가입·로그인·저장을 확인합니다.
+
+Vercel Preview에서 회원과 커뮤니티를 검수하려면 별도 시험 DB 연결값을 Preview 환경의 `PREVIEW_DATABASE_URL`로 등록합니다. 시험에는 보호된 Preview와 가상 계정을 사용합니다.
 
 Vercel의 현재 배포 URL, 운영 대표 도메인 또는 미리보기 브랜치 주소를 정확히 허용합니다. 추가 운영 도메인이 있으면 Production 환경에 `APP_ORIGIN=https://실제도메인`을 설정합니다. 로그인 쿠키는 HTTPS 전용이며 알 수 없는 호스트와 다른 출처의 요청을 거부합니다. `NEXT_PUBLIC_*`나 `VITE_*` DB 비밀값은 사용하지 않습니다. `SUPABASE_URL`·publishable key는 현재 서버의 DB 저장에 필요하지 않습니다.
 

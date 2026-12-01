@@ -22,6 +22,22 @@
   margin-bottom: 0;
 }
 
+.visitor-catalog-intro {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 24px;
+  max-width: none;
+}
+
+.visitor-package-art {
+  display: block;
+  width: clamp(114px, 16vw, 174px);
+  height: auto;
+  margin-right: 8px;
+  transform: rotate(-5deg);
+}
+
 .visitor-course-list {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -34,6 +50,18 @@
 .visitor-course-list > li {
   min-width: 0;
   display: flex;
+  flex-direction: column;
+}
+
+.visitor-course-list .detail-actions {
+  margin-top: 12px;
+  gap: 8px;
+}
+
+.visitor-course-list .detail-actions .button,
+.visitor-detail .detail-actions .button {
+  min-height: 44px;
+  font-size: 14px;
 }
 
 .visitor-course-card {
@@ -196,7 +224,26 @@
   font-size: .875rem;
 }
 
+.mobile-nav .mobile-account-logout { display: none; }
+
+@media (max-width: 520px) {
+  .header-actions .account { display: none; }
+  .mobile-nav .mobile-account-logout { display: flex; }
+  .mobile-account-logout .account-name { margin-left: auto; }
+}
+
 @media (max-width: 760px) {
+  .visitor-catalog-intro { gap: 12px; }
+  .visitor-catalog-intro h1 {
+    font-size: clamp(1.5rem, 6.4vw, 2.2rem);
+    overflow-wrap: anywhere;
+  }
+  .visitor-catalog-intro p { font-size: .95rem; }
+  .visitor-package-art {
+    width: clamp(81px, 25vw, 128px);
+    margin-right: 2px;
+  }
+
   .visitor-course-list {
     grid-template-columns: 1fr;
     gap: 12px;

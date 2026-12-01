@@ -4,6 +4,7 @@ import { api, errorMessage } from './api';
 import { getCourseText, getRecommendationEligibility, hasApprovedTranslations, safeExternalUrl } from './domain';
 import { formatDate, type T } from './i18n';
 import type { Course, Language, User } from './types';
+import { BrandEmblem } from './Brand';
 
 export function MountainArt({ variant = 0, hero = false }: { variant?: number; hero?: boolean }) {
   const prefix = useId().replaceAll(':', '');
@@ -24,10 +25,6 @@ export function MountainArt({ variant = 0, hero = false }: { variant?: number; h
     <path d="m172 135 9-4 8 4m20 14 8-4 9 4" stroke="#5c7c67" strokeWidth="2" strokeLinecap="round" />
     {hero && <><path d="M75 74h44M97 52v44" stroke="#6b8e73" strokeOpacity=".4" /><circle cx="683" cy="231" r="4" fill="#d8ba72" /><path d="M55 535h690" stroke="#ece8d7" strokeOpacity=".16" /></>}
   </svg>;
-}
-
-export function Logo({ compact = false }: { compact?: boolean }) {
-  return <span className="brand"><span className="brand-mark"><Mountain size={24} strokeWidth={1.7} /></span><span className="brand-word">금정산<span>웰컴 트레일</span>{!compact && <small>GEUMJEONGSAN WELCOME TRAIL</small>}</span></span>;
 }
 
 export function ErrorNote({ message, onRetry, t }: { message: string; onRetry?: () => void; t: T }) {
@@ -85,7 +82,7 @@ export function AuthModal({ t, onClose, onUser }: { t: T; onClose: () => void; o
     try { const result = await api<{ user: User }>(register ? '/auth/register' : '/auth/login', { method: 'POST', body: register ? { username, displayName, password } : { username, password } }); onUser(result.user); onClose(); }
     catch (error) { setError(errorMessage(error)); } finally { setBusy(false); }
   }
-  return <Modal title={t('authTitle')} onClose={onClose} t={t}><div className="auth-content"><div className="auth-emblem"><Mountain size={34} /></div><p className="muted">{t('authBody')}</p><div className="segmented"><button className={!register ? 'selected' : ''} onClick={() => { setRegister(false); setError(''); }}>{t('login')}</button><button className={register ? 'selected' : ''} onClick={() => { setRegister(true); setError(''); }}>{t('register')}</button></div><form onSubmit={submit} className="form-stack"><label>{t('username')}<input autoComplete="username" value={username} onChange={e => setUsername(e.target.value)} required minLength={3} maxLength={32} pattern="[a-zA-Z0-9_.-]+" /><small>{t('usernameHint')}</small></label>{register && <label>{t('displayName')}<input autoComplete="nickname" value={displayName} onChange={e => setDisplayName(e.target.value)} required maxLength={50} /></label>}<label>{t('password')}<input type="password" autoComplete={register ? 'new-password' : 'current-password'} value={password} onChange={e => setPassword(e.target.value)} required minLength={12} maxLength={128} /><small>{t('passwordHint')}</small></label>{error && <p className="form-error" role="alert">{error}</p>}<button className="button button-primary button-full" disabled={busy}>{busy ? t('loading') : t(register ? 'register' : 'login')}<ArrowRight size={17} /></button></form><p className="fine-print">{t('privacyHint')}</p></div></Modal>;
+  return <Modal title={t('authTitle')} onClose={onClose} t={t}><div className="auth-content"><div className="auth-emblem"><BrandEmblem /></div><p className="muted">{t('authBody')}</p><div className="segmented"><button className={!register ? 'selected' : ''} onClick={() => { setRegister(false); setError(''); }}>{t('login')}</button><button className={register ? 'selected' : ''} onClick={() => { setRegister(true); setError(''); }}>{t('register')}</button></div><form onSubmit={submit} className="form-stack"><label>{t('username')}<input autoComplete="username" value={username} onChange={e => setUsername(e.target.value)} required minLength={3} maxLength={32} pattern="[a-zA-Z0-9_.-]+" /><small>{t('usernameHint')}</small></label>{register && <label>{t('displayName')}<input autoComplete="nickname" value={displayName} onChange={e => setDisplayName(e.target.value)} required maxLength={50} /></label>}<label>{t('password')}<input type="password" autoComplete={register ? 'new-password' : 'current-password'} value={password} onChange={e => setPassword(e.target.value)} required minLength={12} maxLength={128} /><small>{t('passwordHint')}</small></label>{error && <p className="form-error" role="alert">{error}</p>}<button className="button button-primary button-full" disabled={busy}>{busy ? t('loading') : t(register ? 'register' : 'login')}<ArrowRight size={17} /></button></form></div></Modal>;
 }
 
 export function ReportModal({ target, t, onClose, onSuccess }: { target: { targetType: 'message' | 'post' | 'comment'; targetId: string }; t: T; onClose: () => void; onSuccess: (text: string) => void }) {

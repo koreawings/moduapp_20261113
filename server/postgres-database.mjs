@@ -8,6 +8,7 @@ const REQUEST_LOCK = '542553850757391';
 const context = new AsyncLocalStorage();
 const TABLES = ['schema_migrations', 'users', 'sessions', 'courses', 'course_versions', 'rooms',
   'memberships', 'messages', 'posts', 'comments', 'blocks', 'reports', 'audit', 'feedback'];
+const COMMUNITY_TABLES = ['board_sections', 'board_section_invites', 'room_invites'];
 
 function safeInteger(value) {
   const number = Number(value);
@@ -87,23 +88,32 @@ export function createPostgresDatabase({ databaseUrl, sslCaPath, maxConnections 
   let initialization;
   let closing;
   let savepointSequence = 0;
+  let schemaVersion;
+
+  async function requireTables(tables) {
+    const missing = await pool.query({
+      text: "SELECT name FROM unnest($1::text[]) AS expected(name) WHERE to_regclass('kj_trail.' || name) IS NULL",
+      values: [tables],
+    });
+    if (missing.rows.length) {
+      throw new Error(`KJ Trail PostgreSQL tables are missing: ${missing.rows.map(row => row.name).join(', ')}. Check the installed migrations.`);
+    }
+  }
 
   function ready() {
     initialization ??= (async () => {
-      const missing = await pool.query({
-        text: "SELECT name FROM unnest($1::text[]) AS expected(name) WHERE to_regclass('kj_trail.' || name) IS NULL",
-        values: [TABLES],
-      });
-      if (missing.rows.length) {
-        throw new Error(`KJ Trail PostgreSQL tables are missing: ${missing.rows.map(row => row.name).join(', ')}. Run db/schema.sql first.`);
-      }
+      await requireTables(TABLES);
       const result = await pool.query({
         text: 'SELECT max(version) AS version FROM kj_trail.schema_migrations',
         types: resultTypes,
       });
-      if (result.rows[0]?.version !== 2) {
-        throw new Error('KJ Trail PostgreSQL schema version 2 is required. Run db/schema.sql first.');
+      const version = result.rows[0]?.version;
+      if (![2, 3, 4].includes(version)) {
+        throw new Error('KJ Trail PostgreSQL schema version 2, 3, or 4 is required. Check the installed migrations.');
       }
+      if (version === 3) await requireTables(COMMUNITY_TABLES);
+      if (version === 4) await requireTables([...COMMUNITY_TABLES, 'user_profiles']);
+      schemaVersion = version;
     })();
     return initialization;
   }
@@ -170,6 +180,7 @@ export function createPostgresDatabase({ databaseUrl, sslCaPath, maxConnections 
 
   return {
     dialect: 'postgresql',
+    get schemaVersion() { return schemaVersion; },
     ready,
     request,
     transaction,
