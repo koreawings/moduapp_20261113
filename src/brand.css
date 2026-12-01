@@ -1,0 +1,106 @@
+.trail-brand {
+  --emblem-size: 60px;
+  --wordmark-width: 130px;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  color: #173b2c;
+  white-space: nowrap;
+}
+
+.trail-brand-emblem {
+  display: block;
+  position: relative;
+  width: var(--emblem-size, 60px);
+  height: var(--emblem-size, 60px);
+  overflow: hidden;
+  flex: none;
+  border-radius: 50%;
+  mix-blend-mode: multiply;
+}
+
+.trail-brand-emblem img {
+  display: block;
+  position: absolute;
+  width: 160%;
+  height: auto;
+  max-width: none;
+  left: -29%;
+  top: -14%;
+}
+
+.trail-brand-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  width: var(--wordmark-width);
+}
+
+.trail-brand-calligraphy {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 2.75;
+  overflow: hidden;
+  mix-blend-mode: multiply;
+}
+
+.trail-brand-calligraphy img {
+  display: block;
+  position: absolute;
+  width: 140.625%;
+  height: auto;
+  max-width: none;
+  left: -19.53%;
+  top: -268.55%;
+}
+
+.trail-brand-romanization {
+  font: 600 9px/1.2 var(--font-body);
+  letter-spacing: .21em;
+}
+
+.trail-brand-subtitle {
+  display: block;
+  margin-top: 1px;
+  padding: 3px 9px 4px;
+  background: #f4ee55;
+  border-radius: 2px;
+  font: 700 9px/1 var(--font-body);
+  letter-spacing: .12em;
+  text-transform: uppercase;
+}
+
+.trail-brand-compact {
+  --emblem-size: 49px;
+  --wordmark-width: 113px;
+}
+
+.auth-emblem:has(.trail-brand-emblem) {
+  --emblem-size: 80px;
+  width: 80px;
+  height: 80px;
+  background: transparent;
+}
+
+@media (max-width: 640px) {
+  .brand-home .trail-brand {
+    --emblem-size: 43px;
+    --wordmark-width: 98px;
+    gap: 5px;
+  }
+  .brand-home .trail-brand-romanization { font-size: 7.5px; }
+  .brand-home .trail-brand-subtitle { font-size: 8.5px; padding: 3px 6px; }
+}
+
+@media (max-width: 360px) {
+  .brand-home .trail-brand {
+    --emblem-size: 37px;
+    --wordmark-width: 86px;
+    gap: 4px;
+  }
+  .brand-home .trail-brand-romanization { font-size: 7px; }
+  .brand-home .trail-brand-subtitle { font-size: 7.5px; }
+  .header-actions .language-select > svg { display: none; }
+}

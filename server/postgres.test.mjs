@@ -13,7 +13,7 @@ const schema = await readFile(new URL('../db/schema.sql', import.meta.url), 'utf
 
 // The pg driver uses PostgreSQL's wire protocol against an isolated PGlite DB.
 // No DATABASE_URL or external server is consulted by this test suite.
-async function harness(t, options = {}) {
+async function harness(t, { schemaVersion = 2, ...options } = {}) {
   const engine = new PGlite();
   let app;
   let pool;
@@ -24,6 +24,12 @@ async function harness(t, options = {}) {
   });
   await engine.exec('CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;');
   await engine.exec(schema);
+  if (schemaVersion >= 3) {
+    await engine.exec(await readFile(new URL('../db/migrations/003_community_spaces.sql', import.meta.url), 'utf8'));
+  }
+  if (schemaVersion >= 4) {
+    await engine.exec(await readFile(new URL('../db/migrations/004_user_profiles.sql', import.meta.url), 'utf8'));
+  }
   await engine.exec('SET ROLE kj_trail_backend;');
   const config = createPgConfig(engine);
   const parse = config.connection.parse.bind(config.connection);
@@ -82,6 +88,139 @@ const post = (client, path, body = {}) => client.call(path, { method: 'POST', bo
 const patch = (client, path, body) => client.call(path, { method: 'PATCH', body });
 const send = (client, body, key) => post(client, `${ROOM}/messages`, { body, clientMessageId: key });
 
+test('PostgreSQL v3 reports space creation ready and profile editing pending', async t => {
+  const h = await harness(t, { schemaVersion: 3 });
+  assert.deepEqual(ok(await h.client().call('/health')).capabilities, { communitySpaces: true, profileAvatars: false });
+  const { c } = await h.actor('spaces-only');
+  assert.equal(ok(await post(c, '/rooms', { name: 'Available room', visibility: 'personal' })).room.joined, true);
+  assert.equal(ok(await post(c, '/board-sections', { name: 'Available board', visibility: 'personal' })).section.visibility, 'personal');
+  assert.equal(ok(await patch(c, '/profile/avatar', { kind: 'friend', key: 'gilyangi' }), 503).code, 'community_upgrade_required');
+  assert.deepEqual(h.errors, []);
+});
+
+test('PostgreSQL v4 restricts an invite-only room and reads saved friend avatars over HTTP', async t => {
+  const h = await harness(t, { schemaVersion: 4 });
+  assert.equal(h.database.schemaVersion, 4);
+  assert.deepEqual(ok(await h.client().call('/health')).capabilities, { communitySpaces: true, profileAvatars: true });
+  const owner = await h.actor('private-room-owner');
+  const invitee = await h.actor('private-room-invitee');
+  const avatar = { kind: 'friend', key: 'gilyangi' };
+
+  assert.deepEqual(ok(await patch(owner.c, '/profile/avatar', avatar)).user.avatar, avatar);
+  assert.deepEqual(ok(await owner.c.call('/session')).user.avatar, avatar);
+
+  const { room } = ok(await post(owner.c, '/rooms', { name: 'Invite-only test room', visibility: 'invite-only' }));
+  const path = `/rooms/${room.id}`;
+  assert.equal(room.joined, true);
+  assert.equal(ok(await invitee.c.call('/rooms')).rooms.some(item => item.id === room.id), false);
+  ok(await post(invitee.c, `${path}/join`), 404);
+
+  ok(await post(owner.c, `${path}/invitations`, { username: invitee.user.username }));
+  const visible = ok(await invitee.c.call('/rooms')).rooms.find(item => item.id === room.id);
+  assert.equal(visible?.invited, true);
+  ok(await invitee.c.call(`${path}/messages`), 403);
+  ok(await post(invitee.c, `${path}/join`));
+
+  const { message } = ok(await post(owner.c, `${path}/messages`, {
+    body: 'Private room message', clientMessageId: 'private-pg-avatar-1',
+  }));
+  const { messages } = ok(await invitee.c.call(`${path}/messages`));
+  assert.deepEqual(messages.map(item => ({ id: item.id, avatar: item.authorAvatar })), [{ id: message.id, avatar }]);
+  assert.deepEqual(h.errors, []);
+});
+
+test('PostgreSQL v4 authorizes translated private content, board profiles, and older chat pages', async t => {
+  let h;
+  const translationCalls = [];
+  const translator = {
+    provider: 'Isolated translation fixture',
+    async translate(text, language) {
+      // This write would fail if the provider were still inside the read-only
+      // authorization transaction. It also exercises the single-connection pool.
+      await h.write('UPDATE rooms SET description=description WHERE id=?', 'travel-questions');
+      translationCalls.push({ text, language });
+      return { text: `Fixture ${language}: ${text}`, sourceLanguage: 'ko' };
+    },
+  };
+  h = await harness(t, { schemaVersion: 4, translator });
+  const owner = await h.actor('v4-content-owner');
+  const reader = await h.actor('v4-content-reader');
+  const outsider = await h.actor('v4-content-outsider');
+  const guest = h.client();
+  const friend = { kind: 'friend', key: 'heukgit' };
+  ok(await patch(reader.c, '/profile/avatar', friend));
+  // Synthetic JPEG fixture, shared with profile-avatar.test.mjs.
+  const photo = '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAAwADADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAf/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAAX/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCVACQAAAAAAAAAAAAAAAA//9k=';
+  const ownerAvatar = ok(await patch(owner.c, '/profile/avatar', { kind: 'photo', image: photo })).user.avatar;
+  const section = ok(await post(owner.c, '/board-sections', { name: 'Private PG board', visibility: 'invite-only' })).section;
+  ok(await post(owner.c, `/board-sections/${section.id}/invitations`, { username: reader.user.username }));
+  const entry = ok(await post(owner.c, '/posts', { section: section.id, title: '비공개 여행', body: '게시판 시험 본문' })).post;
+  const comment = ok(await post(reader.c, `/posts/${entry.id}/comments`, { body: '초대받은 회원 댓글' })).comment;
+  const listed = ok(await reader.c.call(`/posts?section=${section.id}`)).posts[0];
+  assert.deepEqual(listed.authorAvatar, ownerAvatar);
+  assert.deepEqual(listed.comments[0].authorAvatar, friend);
+  assert.equal(listed.comments[0].id, comment.id);
+  assert.equal(JSON.stringify(listed).includes(photo), false);
+  ok(await outsider.c.call(`/posts?section=${section.id}`), 404);
+
+  const photoPath = `/sections/${section.id}/avatars/${owner.user.id}?v=${ownerAvatar.version}`;
+  ok(await outsider.c.call(photoPath), 404);
+  ok(await guest.call(photoPath), 404);
+  const image = await fetch(`${h.base}/api${photoPath}`, { headers: { Cookie: reader.c.cookie } });
+  assert.equal(image.status, 200);
+  assert.equal(image.headers.get('content-type'), 'image/jpeg');
+  assert.equal(image.headers.get('cache-control'), 'private, no-store');
+  assert.ok((await image.arrayBuffer()).byteLength > 0);
+
+  const translate = (client, targetType, targetId) => post(client, '/translations', { targetType, targetId, targetLanguage: 'en' });
+  ok(await translate(outsider.c, 'post', entry.id), 404);
+  ok(await translate(outsider.c, 'comment', comment.id), 404);
+  ok(await translate(guest, 'post', entry.id), 401);
+  assert.equal(translationCalls.length, 0);
+  assert.equal(ok(await translate(reader.c, 'post', entry.id)).text, `Fixture en: ${entry.title}\n\n${entry.body}`);
+  assert.equal(ok(await translate(reader.c, 'comment', comment.id)).text, `Fixture en: ${comment.body}`);
+  assert.equal(translationCalls.length, 2);
+  ok(await post(reader.c, '/blocks', { userId: owner.user.id }));
+  ok(await translate(reader.c, 'comment', comment.id), 404);
+  assert.equal(translationCalls.length, 2, 'blocked-parent content must not reach the provider or cached translation');
+  ok(await reader.c.call(`/blocks/${owner.user.id}`, { method: 'DELETE' }));
+
+  const room = ok(await post(owner.c, '/rooms', { name: 'Paged PG private room', visibility: 'invite-only' })).room;
+  const roomPath = `/rooms/${room.id}`;
+  const prejoin = ok(await post(owner.c, `${roomPath}/messages`, { body: 'Before reader joined', clientMessageId: 'v4-before-join' })).message;
+  ok(await post(owner.c, `${roomPath}/invitations`, { username: reader.user.username }));
+  ok(await post(reader.c, `${roomPath}/join`));
+  await h.write(`INSERT INTO messages(id,room_id,author_id,body,client_message_id,created_at)
+    SELECT 'pg-page-' || i::text, ?::text, ?::text, 'Message ' || i::text,
+      'pg-page-client-' || i::text, ?::text
+    FROM generate_series(1,201) AS fixture(i) ORDER BY i`, room.id, owner.user.id, '2026-11-16T00:00:00.000Z');
+  const first = ok(await reader.c.call(`${roomPath}/messages`));
+  assert.equal(first.messages.length, 200);
+  assert.equal(first.hasMore, true);
+  assert.equal(first.nextCursor, 'pg-page-2');
+  assert.deepEqual(first.messages[0].authorAvatar, ownerAvatar);
+  const older = ok(await reader.c.call(`${roomPath}/messages?before=${first.nextCursor}`));
+  assert.deepEqual(older.messages.map(message => message.id), ['pg-page-1']);
+  assert.equal(older.hasMore, false);
+  assert.equal(older.nextCursor, null);
+  assert.deepEqual([...older.messages, ...first.messages].map(message => message.id), Array.from({ length: 201 }, (_, index) => `pg-page-${index + 1}`));
+  ok(await reader.c.call(`${roomPath}/messages?before=${prejoin.id}`), 404);
+  ok(await translate(reader.c, 'message', prejoin.id), 404);
+  ok(await translate(outsider.c, 'message', 'pg-page-1'), 404);
+  assert.equal(ok(await translate(reader.c, 'message', 'pg-page-1')).text, 'Fixture en: Message 1');
+
+  ok(await post(owner.c, `${ROOM}/join`));
+  const foreign = ok(await send(owner.c, 'Another room cursor', 'v4-other-room-cursor')).message;
+  ok(await reader.c.call(`${roomPath}/messages?before=${foreign.id}`), 404);
+  ok(await outsider.c.call(`${roomPath}/messages?before=pg-page-2`), 404);
+  ok(await reader.c.call(`${roomPath}/membership`, { method: 'DELETE' }));
+  ok(await post(reader.c, `${roomPath}/join`));
+  assert.deepEqual(ok(await reader.c.call(`${roomPath}/messages`)).messages, []);
+  ok(await reader.c.call(`${roomPath}/messages?before=pg-page-201`), 404);
+  ok(await translate(reader.c, 'message', 'pg-page-1'), 404);
+  assert.deepEqual(h.errors, []);
+});
+
 test('PostgreSQL auth uses backend RLS role, persists hashed sessions, and preserves response types', async t => {
   const h = await harness(t);
   assert.equal((await h.read('SELECT current_user AS "userName"')).userName, 'kj_trail_backend');
@@ -92,6 +231,7 @@ test('PostgreSQL auth uses backend RLS role, persists hashed sessions, and prese
   const health = ok(await c.call('/health'));
   assert.equal(health.storage, 'postgresql');
   assert.equal(health.transport, 'authorized-polling');
+  assert.deepEqual(health.capabilities, { communitySpaces: false, profileAvatars: false });
   assert.deepEqual(ok(await c.call('/courses')).courses, []);
   assert.equal((await h.read('SELECT count(*) AS count FROM users')).count, 0);
   const user = ok(await post(c, '/auth/register', {
@@ -101,6 +241,10 @@ test('PostgreSQL auth uses backend RLS role, persists hashed sessions, and prese
   assert.equal(user.role, 'member');
   assert.equal(user.suspended, false);
   assert.equal(user.version, 1);
+  assert.ok(ok(await c.call('/rooms')).rooms.some(room => room.id === 'travel-questions'));
+  assert.equal(ok(await c.call('/board-sections')).sections[0]?.id, 'general');
+  assert.equal(ok(await post(c, '/rooms', { name: 'Unavailable room', visibility: 'personal' }), 503).code, 'community_upgrade_required');
+  assert.equal(ok(await patch(c, '/profile/avatar', { kind: 'friend', key: 'gilyangi' }), 503).code, 'community_upgrade_required');
   ok(await c.call('/admin/users'), 403);
   const stored = await h.read('SELECT * FROM users WHERE id=?', user.id);
   assert.equal(stored.password_hash.length, 128);

@@ -1,5 +1,7 @@
 import type { Course, QuizAnswers } from './types';
 import { isCourseEligible } from './domain.ts';
+import { findRouteGuide } from './visitor-routes.ts';
+import type { RouteGuide } from './route-guides';
 
 export const JOURNEY_KEY = 'geumjeongsan.journey.v1';
 export const origins = ['busan', 'airport', 'oncheonjang', 'hwamyeong', 'other'] as const;
@@ -9,6 +11,7 @@ export interface JourneyDraft {
   schema: 1;
   courseId: string;
   courseVersion: number;
+  guideSlug: string;
   origin: '' | typeof origins[number];
   date: string;
   meeting: string;
@@ -18,7 +21,7 @@ export interface JourneyDraft {
   savedAt: string | null;
 }
 export function emptyJourney(): JourneyDraft {
-  return { schema: 1, courseId: '', courseVersion: 0, origin: '', date: '', meeting: '', returnBy: '', returnNote: '', checks: {}, savedAt: null };
+  return { schema: 1, courseId: '', courseVersion: 0, guideSlug: '', origin: '', date: '', meeting: '', returnBy: '', returnNote: '', checks: {}, savedAt: null };
 }
 export function seoulDay(now: number): string {
   return new Date(now + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
@@ -38,6 +41,7 @@ export function parseJourney(raw: string | null): JourneyDraft {
     const returnBy = bounded(v.returnBy, 5);
     return {
       schema: 1, courseId: bounded(v.courseId, 100), courseVersion: Number.isInteger(v.courseVersion) && Number(v.courseVersion) > 0 ? Number(v.courseVersion) : 0,
+      guideSlug: !bounded(v.courseId, 100) && findRouteGuide(bounded(v.guideSlug, 100)) ? bounded(v.guideSlug, 100) : '',
       origin: origins.includes(v.origin as typeof origins[number]) ? v.origin as JourneyDraft['origin'] : '',
       date: /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date)) && new Date(date).toISOString().startsWith(date) ? date : '',
       meeting: bounded(v.meeting, 240), returnBy: /^([01]\d|2[0-3]):[0-5]\d$/.test(returnBy) ? returnBy : '', returnNote: bounded(v.returnNote, 240), checks,
@@ -53,6 +57,13 @@ export function loadJourney(): { draft: JourneyDraft; blocked: boolean } {
 export function resolveJourneyCourse(draft: JourneyDraft, courses: Course[], now = Date.now()): Course | null {
   return courses.find(course => course.id === draft.courseId && course.version === draft.courseVersion && isCourseEligible(course, now)) ?? null;
 }
+export function resolveJourneyGuide(draft: JourneyDraft): RouteGuide | null {
+  return draft.courseId ? null : findRouteGuide(draft.guideSlug);
+}
+export function selectJourneyGuide(draft: JourneyDraft, slug: string): JourneyDraft {
+  if (!findRouteGuide(slug)) return draft;
+  return reviseJourney(draft, { guideSlug: slug, courseId: '', courseVersion: 0 });
+}
 export function currentChecks(draft: JourneyDraft, now = Date.now()): CheckKey[] {
   if (!Number.isFinite(now)) return [];
   return checkKeys.filter(key => {
@@ -62,7 +73,7 @@ export function currentChecks(draft: JourneyDraft, now = Date.now()): CheckKey[]
 }
 // Changing a plan invalidates the user's check notes; these are never operator verification.
 export function reviseJourney(draft: JourneyDraft, changes: Partial<Omit<JourneyDraft, 'schema' | 'checks' | 'savedAt'>>): JourneyDraft {
-  return { ...draft, ...changes, checks: {}, savedAt: null };
+  return { ...draft, ...changes, ...(changes.courseId ? { guideSlug: '' } : {}), checks: {}, savedAt: null };
 }
 export function preferenceLines(answers: QuizAnswers, translate: (key: string) => string): string[] {
   return ['GEUMJEONGSAN WELCOME TRAIL', translate('jPreferenceTitle'), '', ...(['time', 'experience', 'interest', 'pace'] as const).map(key => translate(answers[key])), '', translate('jCardCaution')];

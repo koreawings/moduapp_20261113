@@ -51,6 +51,7 @@ function courseData(at, overrides = {}) {
 test('operational database is empty; demo fixtures are explicit and separate; no default users', async t => {
   const h = await harness(t); const c = h.client();
   const health = ok(await c.call('/health')); assert.equal(health.mode, 'local'); assert.equal(health.transport, 'authorized-polling');
+  assert.deepEqual(health.capabilities, { communitySpaces: true, profileAvatars: true });
   assert.deepEqual(ok(await c.call('/courses')).courses, []);
   const demo = ok(await c.call('/courses?demo=1')); assert.equal(demo.fixture, true); assert.equal(demo.courses.length, 3);
   assert.ok(demo.courses.every(course => course.isFixture && !course.recommendationEligible && !course.reviewedAt));
@@ -302,18 +303,26 @@ test('migration 2 preserves prior reports and makes audit and source versions ap
   const h = await harness(t); const admin = await h.actor('migration-admin', 'admin');
   const course = ok(await post(admin.c, '/admin/courses', courseData(Date.now()))).course;
   const p = ok(await post(admin.c, '/posts', { title: 'Prior schema post', body: 'Preserve report' })).post;
+  const comment = ok(await post(admin.c, `/posts/${p.id}/comments`, { body: 'Prior schema comment' })).comment;
   const report = ok(await post(admin.c, '/reports', { targetType: 'post', targetId: p.id, reason: 'Prior schema report' })).report;
   await h.app.close();
   const legacy = openDatabase(h.dbPath);
   legacy.exec(`DROP TRIGGER audit_no_update; DROP TRIGGER audit_no_delete; DROP TRIGGER course_versions_no_update; DROP TRIGGER course_versions_no_delete;
     ALTER TABLE reports RENAME TO reports_new;
     CREATE TABLE reports(id TEXT PRIMARY KEY, reporter_id TEXT NOT NULL REFERENCES users(id), target_type TEXT NOT NULL CHECK(target_type IN ('message','post')), target_id TEXT NOT NULL, reason TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','resolved')), version INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL);
-    INSERT INTO reports SELECT * FROM reports_new; DROP TABLE reports_new; CREATE INDEX reports_target ON reports(target_type,target_id); DELETE FROM schema_migrations WHERE version=2;`);
+    INSERT INTO reports SELECT * FROM reports_new; DROP TABLE reports_new; CREATE INDEX reports_target ON reports(target_type,target_id);
+    DROP TABLE user_profiles; DROP TABLE room_invites; DROP TABLE board_section_invites;
+    ALTER TABLE rooms DROP COLUMN visibility; ALTER TABLE rooms DROP COLUMN owner_id;
+    DROP TRIGGER posts_default_section; DROP INDEX posts_section_created;
+    ALTER TABLE posts DROP COLUMN section_id; DROP TABLE board_sections;
+    DELETE FROM schema_migrations WHERE version>=2;`);
   legacy.close();
   const migrated = openDatabase(h.dbPath);
   try {
-    assert.equal(migrated.prepare('SELECT max(version) v FROM schema_migrations').get().v, 2);
+    assert.equal(migrated.prepare('SELECT max(version) v FROM schema_migrations').get().v, 4);
     assert.equal(migrated.prepare('SELECT target_id FROM reports WHERE id=?').get(report.id).target_id, p.id);
+    assert.equal(migrated.prepare('SELECT section_id FROM posts WHERE id=?').get(p.id).section_id, 'general');
+    assert.equal(migrated.prepare('SELECT post_id FROM comments WHERE id=?').get(comment.id).post_id, p.id);
     assert.equal(migrated.prepare('SELECT course_id FROM course_versions WHERE course_id=?').get(course.id).course_id, course.id);
     for (const statement of ["UPDATE audit SET reason='tamper'", 'DELETE FROM audit', "UPDATE course_versions SET reason='tamper'", 'DELETE FROM course_versions']) assert.throws(() => migrated.exec(statement), /append-only/);
   } finally { migrated.close(); }
@@ -328,7 +337,7 @@ test('concurrent database openers recheck migrations after acquiring the writer 
   const execute = promisify(execFile);
   await Promise.all([execute(process.execPath, ['--input-type=module', '-e', script, freshPath]), execute(process.execPath, ['--input-type=module', '-e', script, freshPath])]);
   const verified = openDatabase(freshPath);
-  try { assert.equal(verified.prepare('SELECT count(*) n FROM rooms').get().n, 2); assert.equal(verified.prepare('SELECT count(*) n FROM schema_migrations').get().n, 2); } finally { verified.close(); }
+  try { assert.equal(verified.prepare('SELECT count(*) n FROM rooms').get().n, 2); assert.equal(verified.prepare('SELECT count(*) n FROM schema_migrations').get().n, 4); } finally { verified.close(); }
 });
 
 test('failed password attempts are scoped to IP and account, not a global username lock', async t => {

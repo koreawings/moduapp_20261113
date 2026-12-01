@@ -14,7 +14,12 @@
   },
   "rewrites": [
     { "source": "/api/:path*", "destination": "/api" },
-    { "source": "/((?!api(?:/|$)|assets(?:/|$))[^.]*)", "destination": "/index.html" }
+    { "source": "/app", "destination": "/app/index.html" },
+    { "source": "/app/", "destination": "/app/index.html" },
+    { "source": "/app/((?!assets(?:/|$))[^.]*)", "destination": "/app/index.html" },
+    { "source": "/landing", "destination": "/index.html" },
+    { "source": "/landing/", "destination": "/index.html" },
+    { "source": "/((?!api(?:/|$)|assets(?:/|$)|app(?:/|$))[^.]*)", "destination": "/index.html" }
   ],
   "headers": [
     {

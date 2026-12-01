@@ -7,6 +7,7 @@ export function openAppDatabase({ dbPath, databaseUrl, sslCaPath, pool } = {}) {
   if (databaseUrl || pool) return createPostgresDatabase({ databaseUrl, sslCaPath, pool });
 
   const raw = openDatabase(dbPath);
+  const schemaVersion = raw.prepare('SELECT max(version) AS version FROM schema_migrations').get().version;
   const context = new AsyncLocalStorage();
   let pending = Promise.resolve();
   let closing;
@@ -52,6 +53,7 @@ export function openAppDatabase({ dbPath, databaseUrl, sslCaPath, pool } = {}) {
 
   return {
     dialect: 'sqlite',
+    schemaVersion,
     raw,
     ready: async () => {},
     request,
